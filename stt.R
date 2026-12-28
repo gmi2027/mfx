@@ -18,6 +18,27 @@
 }
 .p <- function(p) if (p < 0.001) "menor a 0,001" else paste("=", .num(p, 3))
 .pct <- function(x, d = 1) paste0(.num(100 * x, d), "%")
+# Si falta un paquete, lo instala solo
+.instalado <- function(p) requireNamespace(p, quietly = TRUE)
+.necesita <- function(p, si_falla) {
+  if (.instalado(p)) return(invisible(TRUE))
+  cat("\nFalta el paquete ", p, ". Lo instalo ahora; puede tardar un par de minutos...\n", sep = "")
+  op <- options(install.packages.compile.from.source = "never"); on.exit(options(op))
+  r <- getOption("repos")
+  if (length(r) == 0 || is.na(r["CRAN"]) || r["CRAN"] %in% c("@CRAN@", "")) r <- c(CRAN = "https://cloud.r-project.org")
+  lib <- .libPaths()[1]
+  if (file.access(lib, 2) != 0) {   # sin permiso en la carpeta de R: usa la carpeta personal
+    lib <- strsplit(Sys.getenv("R_LIBS_USER"), .Platform$path.sep)[[1]][1]
+    if (is.na(lib) || lib %in% c("", "NULL")) lib <- file.path(path.expand("~"), "R_paquetes")
+    dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+    .libPaths(c(lib, .libPaths()))
+  }
+  try(suppressWarnings(utils::install.packages(p, lib = lib, repos = r, quiet = TRUE)), silent = TRUE)
+  if (!.instalado(p)) stop("No pude instalar ", p, ". Puede que no haya internet o que este computador no permita instalar. ",
+                           si_falla, call. = FALSE)
+  cat("Listo, ", p, " quedó instalado.\n", sep = "")
+  invisible(TRUE)
+}
 .titulo <- function(t) cat("\n==", t, "==\n")
 .linea <- function(...) cat(strwrap(paste0(...), width = 78, exdent = 2), sep = "\n")
 .codigo <- function(...) cat("\nEn R se escribe:  ", ..., "\n\n", sep = "")
@@ -105,6 +126,20 @@ revisar <- function(base) {
   invisible(base)
 }
 
+# Abre la base como planilla. En RStudio aparece en una pestaña, arriba de la consola.
+ver_base <- function(base) {
+  abierta <- interactive() && tryCatch({ View(base, "Base de datos"); TRUE }, error = function(e) FALSE)
+  if (abierta) {
+    cat("\nLa base se abrió como planilla: ", nrow(base), " filas y ", ncol(base), " columnas.\n", sep = "")
+    cat("Búscala en las pestañas de arriba de la consola. Es solo para mirar: no cambia los datos.\n")
+  } else {
+    cat("\nNo pude abrir la planilla aparte. Estas son las primeras 20 filas:\n\n")
+    print(utils::head(as.data.frame(base), 20))
+  }
+  .codigo("View(base)")
+  invisible(base)
+}
+
 # ---------- 2. Descriptivos ----------
 
 media <- function(x) {
@@ -182,6 +217,7 @@ frecuencias <- function(x) {
 comparar_medias <- function(formula, base, cola = "dos") {
   d <- .datos_formula(formula, base)
   y <- .numerica(d[[1]], "El resultado"); g <- droplevels(factor(d[[2]]))
+  if (nlevels(g) < 2) stop("Solo un grupo tiene datos en esa variable, así que no hay con quién comparar.", call. = FALSE)
   if (nlevels(g) != 2)
     stop("Hay ", nlevels(g), " grupos. Con 3 o más usa comparar_varios().", call. = FALSE)
   n <- tapply(y, g, length); m <- tapply(y, g, mean); s <- tapply(y, g, sd)
@@ -483,8 +519,7 @@ regresion_logistica <- function(evento, variables, base, nombre = "el evento") {
 # hazard_ratio(base$semanas, base$termino == "No", base$grupo, referencia = "Control")
 hazard_ratio <- function(tiempo, evento, grupo, referencia = NULL, cola = "dos", nombre = "el evento") {
   .alt(cola); .numerica(tiempo, "El tiempo")
-  if (!requireNamespace("survival", quietly = TRUE))
-    stop("Falta el paquete survival. Instálalo una vez: install.packages(\"survival\")", call. = FALSE)
+  .necesita("survival", "Sin él no se puede calcular el hazard ratio.")
   d <- data.frame(tiempo, evento = as.integer(evento), grupo = factor(grupo)); n0 <- nrow(d); d <- na.omit(d)
   if (nrow(d) < n0) cat("Aviso: se dejaron fuera", n0 - nrow(d), "casos con datos perdidos.\n")
   d$grupo <- droplevels(d$grupo)
@@ -661,12 +696,12 @@ linea <- function(formula, base, titulo = "Promedio en cada punto") {
 
 .sesion <- new.env()
 .sesion$pasos <- list(); .sesion$carga <- character(0)
-.sesion$factores <- character(0); .sesion$usadas <- character(0); .sesion$guardada <- TRUE
+.sesion$factores <- character(0); .sesion$usadas <- character(0); .sesion$guardada <- TRUE; .sesion$filtro <- NULL
 
 .reiniciar <- function(carga, factores = NULL) {
   .sesion$pasos <- list(); .sesion$carga <- carga; .sesion$usadas <- character(0)
   .sesion$factores <- if (is.null(factores)) character(0) else factores
-  .sesion$guardada <- TRUE
+  .sesion$guardada <- TRUE; .sesion$filtro <- NULL
 }
 
 # Hace el análisis y, si resulta, anota su código
@@ -697,10 +732,11 @@ guardar_sintaxis <- function(archivo = NULL) {
   }
   if (any(grepl("coxph(", unlist(.sesion$pasos), fixed = TRUE))) paq <- c(paq, "survival")
   l <- c("# Prueba de datos 1", "# Hecha con apoyo de stt.R, mi menú de funciones", "",
-         if (length(paq) > 0) c("# Paquetes", paste0("# install.packages(\"", paq, "\")   # quita el primer # si no lo tienes instalado"),
+         if (length(paq) > 0) c("# Paquetes: los instala solo si faltan", paste0("if (!requireNamespace(\"", paq, "\", quietly = TRUE)) install.packages(\"", paq, "\")"),
                                 paste0("library(", paq, ")"), ""),
          "# Abrir la base", carga,
-         if (length(fac) > 0) c("", "# Poner las etiquetas a las categorías", unname(fac)), "",
+         if (length(fac) > 0) c("", "# Poner las etiquetas a las categorías", unname(fac)),
+         if (any(grepl("base_completa", unlist(.sesion$pasos), fixed = TRUE))) c("", "base_completa <- base   # copia con todos los casos"), "",
          unlist(.sesion$pasos))
   con <- file(archivo, open = "wb"); on.exit(close(con))
   writeLines(enc2utf8(l), con, useBytes = TRUE)
@@ -774,9 +810,7 @@ guardar_sintaxis <- function(archivo = NULL) {
       et <- lapply(attr(b, "val.labels"), function(n) if (nzchar(n)) tab[[n]])
     }
   } else {
-    if (!requireNamespace("haven", quietly = TRUE))
-      stop("No pude leer este archivo de ", programa, " con lo que trae R. Prueba instalar una vez: ",
-           "install.packages(\"haven\"). O guárdalo como CSV desde ", programa, ".", call. = FALSE)
+    .necesita("haven", paste0("Salida: guarda el archivo como CSV desde ", programa, " y abre ese."))
     b <- tryCatch(if (ext == "sav") haven::read_sav(archivo) else haven::read_dta(archivo),
                   error = function(e) stop("No pude leer ese archivo. Puede estar dañado o no ser de ",
                                            programa, ".", call. = FALSE))
@@ -827,9 +861,7 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
   ext <- tolower(sub(".*\\.", "", archivo))
   ruta <- .txt(normalizePath(archivo, winslash = "/", mustWork = FALSE))
   if (ext %in% c("xlsx", "xls")) {
-    if (!requireNamespace("readxl", quietly = TRUE))
-      stop("Para abrir Excel instala una vez: install.packages(\"readxl\"). ",
-           "O guarda la planilla como CSV.", call. = FALSE)
+    .necesita("readxl", "Salida: abre la planilla en Excel, guárdala como CSV y abre ese archivo.")
     b <- as.data.frame(readxl::read_excel(archivo))
     attr(b, "carga") <- paste0("base <- as.data.frame(readxl::read_excel(", ruta, "))")
   } else if (ext %in% c("csv", "txt")) {
@@ -1187,18 +1219,115 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
       "axis(1, at = seq_along(promedios), labels = names(promedios))"), linea(.f(y, x), b))
 }
 
+.leer_valor <- function(texto) {
+  repeat {
+    x <- gsub("[ $%]", "", .leer(texto))
+    if (tolower(x) == "v") .volver()
+    if (grepl("^-?[0-9]{1,3}([.][0-9]{3})+(,[0-9]+)?$", x)) x <- gsub(".", "", x, fixed = TRUE)   # 1.200.000
+    n <- suppressWarnings(as.numeric(sub(",", ".", x)))
+    if (!is.na(n)) return(n)
+    cat("Escribe solo un número, o v para volver.\n")
+  }
+}
+
+# Pide UNA condición. Devuelve qué casos la cumplen, su código y cómo se lee.
+.pedir_condicion <- function(b) {
+  v <- .elegir_variable(b, "cualquiera", "¿Por qué variable quieres filtrar?"); x <- b[[v]]
+  r <- paste0("base_completa$", .nom(v))
+  if (is.numeric(x)) {
+    cat("\n", v, " va de ", .corto(min(x, na.rm = TRUE)), " a ", .corto(max(x, na.rm = TRUE)), ".\n", sep = "")
+    k <- .elegir(paste0("¿Cuáles casos quieres MANTENER? Los que tienen ", v, "..."),
+                 c("mayor que un valor", "mayor o igual a un valor", "menor que un valor", "menor o igual a un valor",
+                   "igual a un valor", "distinto de un valor", "entre dos valores (los incluye)"))
+    if (k == 0) .volver()
+    a <- .leer_valor(if (k == 7) "Desde: " else "Valor: ")
+    n <- function(i) format(i, scientific = FALSE, trim = TRUE, digits = 15)
+    if (k == 7) {
+      z <- .leer_valor("Hasta: "); if (z < a) { t <- a; a <- z; z <- t }
+      return(list(si = x >= a & x <= z, cod = paste0("(", r, " >= ", n(a), " & ", r, " <= ", n(z), ")"),
+                  dice = paste(v, "entre", .corto(a), "y", .corto(z))))
+    }
+    op <- c(">", ">=", "<", "<=", "==", "!=")[k]
+    return(list(si = do.call(op, list(x, a)), cod = paste(r, op, n(a)),
+                dice = paste(v, c("mayor que", "mayor o igual a", "menor que", "menor o igual a", "igual a", "distinto de")[k], .corto(a))))
+  }
+  g <- levels(droplevels(factor(x)))
+  if (length(g) > 40) stop("Esa variable tiene demasiados valores distintos para elegirlos en una lista.", call. = FALSE)
+  repeat {
+    cat("\n¿Cuáles quieres MANTENER?\n"); cat(paste0("  ", seq_along(g), ". ", g), sep = "\n"); cat("  0. Volver\n")
+    n <- suppressWarnings(as.numeric(strsplit(.leer("Escribe uno o más números separados por coma: "), "[, ]+")[[1]]))
+    if (length(n) == 1 && !is.na(n) && n == 0) .volver()
+    if (length(n) > 0 && all(n %in% seq_along(g))) break
+    cat("No entendí. Por ejemplo: 1,3\n")
+  }
+  e <- g[unique(n)]
+  list(si = ifelse(is.na(x), NA, as.character(x) %in% e),
+       cod = if (length(e) == 1) paste(r, "==", .txt(e)) else paste0(r, " %in% ", .cols(e)),
+       dice = paste(v, "=", paste(e, collapse = " o ")))
+}
+
+# Arma el filtro completo, con condiciones encadenadas. Siempre parte de todos los casos.
+.menu_filtro <- function(completa) {
+  f <- .pedir_condicion(completa)
+  repeat {
+    k <- .elegir(paste0("Vas a mantener: ", f$dice, "  (", sum(f$si, na.rm = TRUE), " de ", nrow(completa), " casos)\n¿Agrego otra condición?"),
+                 c("No, aplicar el filtro así", "Sí, con Y: tienen que cumplir las dos cosas", "Sí, con O: basta con que cumplan una"), "Cancelar el filtro")
+    if (k == 0) .volver()
+    if (k == 1) break
+    g <- tryCatch(.pedir_condicion(completa), volver = function(e) NULL)
+    if (is.null(g)) next
+    y <- k == 2; op <- if (y) "&" else "|"
+    p <- !is.null(f$op) && f$op != op   # paréntesis solo si se mezclan Y con O
+    f <- list(si = if (y) f$si & g$si else f$si | g$si,
+              cod = paste(if (p) paste0("(", f$cod, ")") else f$cod, op, g$cod),
+              dice = paste(if (p) paste0("(", f$dice, ")") else f$dice, if (y) "Y" else "O", g$dice), op = op)
+  }
+  si <- which(f$si)
+  if (length(si) == 0) stop("Ningún caso cumple eso, así que no filtré nada.", call. = FALSE)
+  b <- droplevels(completa[si, , drop = FALSE]); rownames(b) <- NULL
+  attr(b, "descripcion") <- attr(completa, "descripcion")
+  .hacer(paste("Filtro. Se mantienen:", f$dice), paste0("base <- droplevels(base_completa[which(", f$cod, "), ])"), NULL)
+  .sesion$filtro <- f$dice
+  cat("\nListo: quedaron ", nrow(b), " de ", nrow(completa), " casos.\n", sep = "")
+  sin <- sum(is.na(f$si)); if (sin > 0) cat("Entre los que salieron hay ", sin, " sin dato en alguna de esas variables.\n", sep = "")
+  if (nrow(b) < 30) cat("Ojo: son menos de 30 casos. Los resultados serán poco estables.\n")
+  b
+}
+
+.quitar_filtro <- function(completa) {
+  .hacer("Quitar el filtro: vuelven todos los casos", "base <- base_completa", NULL); .sesion$filtro <- NULL
+  cat("\nListo: trabajas otra vez con los ", nrow(completa), " casos.\n", sep = "")
+  completa
+}
+
+.preguntar_filtro <- function(b, completa) {
+  if (is.null(.sesion$filtro)) {
+    k <- .elegir("¿DESEAS FILTRAR? (usar solo algunos casos)", c("No, usar todos", "Sí"))
+    if (k == 0) .volver()
+    return(if (k == 1) b else .menu_filtro(completa))
+  }
+  k <- .elegir(paste0("Tienes un filtro puesto: ", .sesion$filtro, ". ¿Qué hago?"),
+               c("Dejarlo así", "Cambiarlo por otro", "Quitarlo y usar todos los casos"))
+  if (k == 0) .volver()
+  switch(k, b, .menu_filtro(completa), .quitar_filtro(completa))
+}
+
 inicio <- function(base = NULL) {
   nombre <- paste(deparse(substitute(base)), collapse = "")
   if (is.null(base)) base <- tryCatch(.elegir_base(), error = function(e) { cat("\n", conditionMessage(e), "\n", sep = ""); NULL })
   else .reiniciar(.carga_abierta(nombre, base))
   if (is.null(base)) return(invisible())
-  base <- as.data.frame(base)
+  base <- completa <- as.data.frame(base)
   repeat {
+    if (!is.null(.sesion$filtro))
+      cat("\n[Filtro activo: ", .sesion$filtro, ". ", nrow(base), " de ", nrow(completa), " casos]\n", sep = "")
     k <- length(.sesion$pasos)
     t <- .elegir("¿QUÉ TIPO DE DATO QUIERES ANALIZAR?",
                  c("Categoría (sexo, región, sí o no)", "Número (edad, puntaje, ingresos)",
-                   "No sé: muéstrame la base", "Calcular un tamaño de muestra",
-                   paste0("Guardar lo que hice como sintaxis de R (llevas ", k, if (k == 1) " análisis anotado)" else " análisis anotados)")), "Salir")
+                   "No sé: muéstrame qué variables hay", "Calcular un tamaño de muestra",
+                   paste0("Guardar lo que hice como sintaxis de R (llevas ", k, if (k == 1) " análisis anotado)" else " análisis anotados)"),
+                   "Ver la base de datos como planilla (se abre aparte)",
+                   "Filtrar: elegir qué casos mantener"), "Salir")
     if (t == 0) {
       if (!.sesion$guardada) {
         g <- .elegir("¿Guardo tu sintaxis de R antes de salir?", c("Sí", "No"), "Volver al menú")
@@ -1208,6 +1337,12 @@ inicio <- function(base = NULL) {
       cat("Listo. Para volver, escribe inicio()\n"); return(invisible())
     }
     if (t == 5) { .guardar_seguro(); next }
+    if (t == 6) { ver_base(base); .leer("Aprieta Enter para volver al menú "); next }
+    if (t == 7) {
+      base <- tryCatch(.preguntar_filtro(base, completa), volver = function(e) base,
+                       error = function(e) { cat("\nNo se pudo: ", conditionMessage(e), "\n", sep = ""); base })
+      next
+    }
     tryCatch({
       if (t == 3) .hacer("Revisar la base", c("str(base)", "summary(base)", "colSums(is.na(base))   # datos perdidos"), revisar(base))
       else if (t == 4) {
@@ -1225,6 +1360,7 @@ inicio <- function(base = NULL) {
                        "Gráficos",
                        if (t == 1) "Riesgos: risk ratio, odds ratio y hazard ratio"))
         if (q == 0) .volver()
+        base <- .preguntar_filtro(base, completa)
         list(.menu_descriptivo, .menu_inferencia, .menu_relacional, .menu_graficos, .menu_riesgo)[[q]](base, tipo)
       }
       .leer("Aprieta Enter para seguir ")
@@ -1260,9 +1396,11 @@ ayuda <- function() {
 ¿QUÉ QUIERO HACER?                 QUÉ ESCRIBO
 ---------------------------------------------------------------------------
 MENÚ PASO A PASO                   inicio()
+Filtrar (también en el menú)       mujeres <- subset(base, sexo == "Mujer" & edad > 30)
 Guardar lo hecho como código de R  guardar_sintaxis()
 Abrir Excel, CSV, SPSS o Stata     base <- abrir()
-Mirar la base                      revisar(base)
+Ver la base como planilla          ver_base(base)
+Revisar las variables              revisar(base)
 Media, mediana o moda              media(base$edad)   mediana()   moda()
 Todos los descriptivos             descriptivos(base$edad)
 Contar categorías                  frecuencias(base$region)
