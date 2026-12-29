@@ -731,13 +731,15 @@ guardar_sintaxis <- function(archivo = NULL) {
     carga <- paste0("base <- read.csv(", .txt(normalizePath(csv, winslash = "/")), ", fileEncoding = \"UTF-8\")")
   }
   if (any(grepl("coxph(", unlist(.sesion$pasos), fixed = TRUE))) paq <- c(paq, "survival")
+  pasos <- unlist(.sesion$pasos); copia <- endsWith(pasos, .copia)
+  if (!any(grepl("base_completa", pasos[!copia], fixed = TRUE))) pasos <- pasos[!copia]   # sin filtros no hace falta
   l <- c("# Prueba de datos 1", "# Hecha con apoyo de stt.R, mi menú de funciones", "",
          if (length(paq) > 0) c("# Paquetes: los instala solo si faltan", paste0("if (!requireNamespace(\"", paq, "\", quietly = TRUE)) install.packages(\"", paq, "\")"),
                                 paste0("library(", paq, ")"), ""),
          "# Abrir la base", carga,
          if (length(fac) > 0) c("", "# Poner las etiquetas a las categorías", unname(fac)),
-         if (any(grepl("base_completa", unlist(.sesion$pasos), fixed = TRUE))) c("", "base_completa <- base   # copia con todos los casos"), "",
-         unlist(.sesion$pasos))
+         if (any(grepl("base_completa", pasos, fixed = TRUE))) c("", "base_completa <- base   # copia con todos los casos"), "",
+         pasos)
   con <- file(archivo, open = "wb"); on.exit(close(con))
   writeLines(enc2utf8(l), con, useBytes = TRUE)
   .sesion$guardada <- TRUE
@@ -914,13 +916,20 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
 
 .f <- function(y, x) reformulate(paste0("`", x, "`"), response = as.name(y))
 
-.menu_descriptivo <- function(b, tipo) {
-  num <- tipo == "numerica"
+.hacer_frecuencias <- function(b, v) {
+  x <- b[[v]]; r <- .ref(v); tr <- is.numeric(x) && length(unique(x[!is.na(x)])) > 10
+  .hacer(paste("Tabla de frecuencias de", v),
+         c(paste0("tabla <- table(", if (tr) paste0("cut(", r, ", pretty(", r, ", 6), include.lowest = TRUE)") else r, ")"),
+           "tabla", "round(100 * prop.table(tabla), 1)   # porcentajes"), frecuencias(x))
+}
+
+.menu_descriptivo <- function(b) {
+  v <- .elegir_variable(b, "cualquiera", "¿Qué variable quieres describir?"); r <- .ref(v); x <- b[[v]]
+  num <- is.numeric(x)
   n <- .elegir("¿Qué necesitas?", if (num) c("Todos los descriptivos", "Media", "Mediana", "Moda",
                                              "Tabla de frecuencias y porcentajes")
                                   else c("Tabla de frecuencias y porcentajes", "Moda"))
   if (n == 0) .volver()
-  v <- .elegir_variable(b, tipo, "¿Qué variable?"); r <- .ref(v); x <- b[[v]]
   que <- if (num) c("todos", "media", "mediana", "moda", "frec")[n] else c("frec", "moda")[n]
   switch(que,
     todos = .hacer(paste("Descriptivos de", v),
@@ -930,12 +939,89 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
     mediana = .hacer(paste("Mediana de", v), paste0("median(", r, ", na.rm = TRUE)"), mediana(x)),
     moda = .hacer(paste("Moda de", v, "(el primero de la lista)"),
                   paste0("sort(table(", r, "), decreasing = TRUE)"), moda(x)),
-    frec = {
-      tr <- is.numeric(x) && length(unique(x[!is.na(x)])) > 10
-      .hacer(paste("Tabla de frecuencias de", v),
-             c(paste0("tabla <- table(", if (tr) paste0("cut(", r, ", pretty(", r, ", 6), include.lowest = TRUE)") else r, ")"),
-               "tabla", "round(100 * prop.table(tabla), 1)   # porcentajes"), frecuencias(x))
-    })
+    frec = .hacer_frecuencias(b, v))
+}
+
+.categoria <- function(x) droplevels(if (is.factor(x)) x else factor(x))
+
+# Tabla de contingencia. porcentaje: "fila", "columna", "total", "todos" o "ninguno"
+contingencia <- function(filas, columnas, porcentaje = "fila", nombres = c("Filas", "Columnas")) {
+  if (!porcentaje %in% c("fila", "columna", "total", "todos", "ninguno"))
+    stop("porcentaje debe ser \"fila\", \"columna\", \"total\", \"todos\" o \"ninguno\".", call. = FALSE)
+  ok <- complete.cases(filas, columnas)
+  if (any(!ok)) cat("Aviso: se dejaron fuera", sum(!ok), "casos con datos perdidos.\n")
+  t <- table(.categoria(filas[ok]), .categoria(columnas[ok]))
+  if (length(t) == 0) stop("No quedan datos válidos.", call. = FALSE)
+  if (max(dim(t)) > 30) stop("Hay más de 30 categorías. Agrúpalas antes de cruzarlas.", call. = FALSE)
+  .titulo("TABLA DE CONTINGENCIA")
+  cat("Filas: ", nombres[1], "   Columnas: ", nombres[2], "\n\nCasos:\n", sep = "")
+  con_total <- addmargins(t, FUN = list(Total = sum), quiet = TRUE); print(unclass(con_total))
+  ver <- function(titulo, p) { cat("\n", titulo, ":\n", sep = ""); print(noquote(array(.pct(p), dim(p), dimnames(p)))) }
+  quiero <- function(q) porcentaje %in% c(q, "todos")
+  if (quiero("fila")) {
+    p <- cbind(prop.table(t, 1), Total = 1); ver("Porcentaje por fila (cada fila suma 100%)", p)
+  }
+  if (quiero("columna")) {
+    p <- rbind(prop.table(t, 2), Total = 1); ver("Porcentaje por columna (cada columna suma 100%)", p)
+  }
+  if (quiero("total")) ver("Porcentaje del total (toda la tabla suma 100%)", con_total / sum(t))
+  if (porcentaje != "ninguno") {
+    a <- rownames(t)[1]; z <- colnames(t)[1]
+    cat("\nCómo se lee:\n")
+    if (quiero("fila")) .linea("- Por fila: de quienes tienen ", nombres[1], " = ", a, ", el ", .pct(t[1, 1] / sum(t[1, ])), " tiene ", nombres[2], " = ", z, ".")
+    if (quiero("columna")) .linea("- Por columna: de quienes tienen ", nombres[2], " = ", z, ", el ", .pct(t[1, 1] / sum(t[, 1])), " tiene ", nombres[1], " = ", a, ".")
+    if (quiero("total")) .linea("- Del total: el ", .pct(t[1, 1] / sum(t)), " de todos los casos tiene ", nombres[1], " = ", a, " y ", nombres[2], " = ", z, ".")
+  }
+  .linea("- Esta tabla solo describe. Para saber si la relación es más que azar, haz un chi cuadrado.")
+  .codigo("addmargins(table(x, y))")
+  invisible(t)
+}
+
+# Casos, promedio, mediana y desviación de un número en cada grupo
+promedios_por_grupo <- function(formula, base) {
+  d <- .datos_formula(formula, base); y <- .numerica(d[[1]]); g <- .categoria(d[[2]])
+  if (nlevels(g) > 30) stop("Hay más de 30 grupos. Agrúpalos antes.", call. = FALSE)
+  .titulo("PROMEDIOS POR GRUPO")
+  cat(names(d)[1], "según", names(d)[2], "\n\n")
+  f <- function(h) c(tapply(y, g, h), Total = h(y))
+  t <- data.frame(grupo = c(levels(g), "Total"), casos = f(length), media = .num(f(mean)), mediana = .num(f(median)),
+                  desviacion = .num(f(sd)), row.names = NULL)
+  print(t, row.names = FALSE)
+  .linea("\n- Esta tabla solo describe. Para saber si la diferencia es más que azar, usa Inferencia.")
+  .codigo("aggregate(", deparse(formula), ", data = base, FUN = mean)")
+  invisible(t)
+}
+
+.menu_tablas <- function(b) {
+  n <- .elegir("¿QUÉ TABLA?", c("Frecuencias: una variable", "Contingencia: cruzar dos categorías. Por ejemplo, sexo y región",
+                                "Promedios por grupo: un número según una categoría. Por ejemplo, edad según sexo"))
+  if (n == 0) .volver()
+  if (n == 1) {
+    v <- .elegir_variable(b, "cualquiera", "¿Qué variable?"); return(.hacer_frecuencias(b, v))
+  }
+  if (n == 3) {
+    y <- .elegir_variable(b, "numerica", "¿Qué número quieres resumir?")
+    g <- .elegir_variable(b, "categorica", "¿Según qué grupos?", sin = y)
+    return(.hacer(paste("Promedios de", y, "según", g),
+      c(paste0("aggregate(", .fcod(.f(y, g)), ", data = base,"),
+        "          FUN = function(x) c(casos = length(x), media = mean(x), mediana = median(x), desviacion = sd(x)))"),
+      promedios_por_grupo(.f(y, g), b)))
+  }
+  a <- .elegir_variable(b, "categorica", "¿Qué va en las FILAS? Aquí conviene poner los grupos que comparas.")
+  z <- .elegir_variable(b, "categorica", "¿Qué va en las COLUMNAS?", sin = a)
+  k <- .elegir("¿QUÉ PORCENTAJE NECESITAS?",
+               c(paste0("Por fila: cada categoría de ", a, " suma 100% (lo más usado)"),
+                 paste0("Por columna: cada categoría de ", z, " suma 100%"), "Del total de casos", "Todos", "Ninguno, solo los casos"))
+  if (k == 0) .volver()
+  q <- c("fila", "columna", "total", "todos", "ninguno")[k]
+  .hacer(paste("Tabla de contingencia:", a, "y", z),
+         c(paste0("tabla <- table(", .ref(a), ", ", .ref(z), ")"), "addmargins(tabla)   # casos, con totales",
+           if (k %in% c(1, 4)) "round(100 * prop.table(tabla, 1), 1)   # porcentaje por fila",
+           if (k %in% c(2, 4)) "round(100 * prop.table(tabla, 2), 1)   # porcentaje por columna",
+           if (k %in% c(3, 4)) "round(100 * prop.table(tabla), 1)      # porcentaje del total"),
+         contingencia(b[[a]], b[[z]], q, c(a, z)))
+  t <- table(.categoria(b[[a]]), .categoria(b[[z]])); if (min(dim(t)) < 2) return(invisible())
+  if (.elegir("¿QUIERES PROBAR SI ESA RELACIÓN ES MÁS QUE AZAR?", c("Sí, hacer el chi cuadrado", "No, solo la tabla")) == 1) .hacer_chi(b, a, z)
 }
 
 .elegir_cola <- function(distinto, menor, mayor) {
@@ -946,12 +1032,17 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
   c("dos", "izquierda", "derecha")[n]
 }
 
-.menu_inferencia <- function(b, tipo) {
-  if (tipo == "numerica") {
-    n <- .elegir("¿Qué comparación quieres hacer?",
-                 c("Dos grupos distintos (t de Student)", "Antes y después, las mismas personas (t pareada)",
-                   "Tres o más grupos (ANOVA)"))
-    if (n == 0) .volver()
+.menu_inferencia <- function(b) {
+  n <- .elegir("¿QUÉ HIPÓTESIS QUIERES PONER A PRUEBA?",
+               c("El PROMEDIO de dos grupos distintos (t de Student)",
+                 "El PROMEDIO antes y después, en las mismas personas (t pareada)",
+                 "El PROMEDIO de tres o más grupos (ANOVA)",
+                 "El PORCENTAJE de dos grupos (prueba de proporciones)",
+                 "Un PORCENTAJE contra una meta (prueba de proporciones)",
+                 "Si dos categorías están relacionadas (chi cuadrado)"))
+  if (n == 0) .volver()
+  tipo <- if (n <= 3) "numerica" else "categorica"
+  if (n <= 3) {
     if (n == 2) {
       a <- .elegir_variable(b, tipo, "¿Cuál es la medición de ANTES?")
       d <- .elegir_variable(b, tipo, "¿Cuál es la medición de DESPUÉS?", sin = a)
@@ -988,17 +1079,12 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
         "sc <- summary(modelo)[[1]][[\"Sum Sq\"]]", "sc[1] / sum(sc)   # eta cuadrado"),
       comparar_varios(.f(y, g), b))
   } else {
-    n <- .elegir("¿Qué quieres saber?",
-                 c("Si dos categorías están relacionadas (chi cuadrado)",
-                   "Prueba de proporciones: un porcentaje, solo o contra una meta",
-                   "Prueba de proporciones: comparar un porcentaje entre dos grupos"))
-    if (n == 0) .volver()
-    if (n == 1) return(.cruce(b))
+    if (n == 6) return(.cruce(b))
     v <- .elegir_variable(b, tipo, "¿Qué variable?")
     x <- .sin_na(b[[v]]); cat_ <- sort(unique(as.character(x)))
     k <- .elegir("¿El porcentaje de cuál categoría?", cat_)
     if (k == 0) .volver()
-    if (n == 3) {
+    if (n == 4) {
       g <- .elegir_variable(b, "categorica", "¿Qué grupos quieres comparar? Por ejemplo, hombres y mujeres.",
                             sin = v, grupos = c(2, 2))
       ok <- complete.cases(b[[v]], b[[g]]); gr <- droplevels(factor(b[[g]][ok]))
@@ -1034,6 +1120,10 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
 .cruce <- function(b) {
   g <- .elegir_variable(b, "categorica", "¿Qué grupos quieres comparar? Por ejemplo, hombres y mujeres.")
   y <- .elegir_variable(b, "categorica", "¿En qué quieres compararlos? Por ejemplo, si terminaron o no el taller.", sin = g)
+  .hacer_chi(b, g, y)
+}
+
+.hacer_chi <- function(b, g, y) {
   .hacer(paste("Chi cuadrado:", g, "y", y),
          c(paste0("tabla <- table(", .ref(g), ", ", .ref(y), ")"), "tabla",
            "round(100 * prop.table(tabla, 1), 1)   # porcentaje por fila",
@@ -1058,7 +1148,7 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
   paste0("Que ", que, " es MENOR en ", n1, " que en ", n2, ", ", sigla, " menor a 1"),
   paste0("Que ", que, " es MAYOR en ", n1, " que en ", n2, ", ", sigla, " mayor a 1"))
 
-.menu_riesgo <- function(b, tipo) {
+.menu_riesgo <- function(b) {
   n <- .elegir("¿QUÉ RAZÓN QUIERES CALCULAR?",
     c("Risk ratio (riesgo relativo): cuánto más o menos probable es algo en un grupo",
       "Odds ratio: compara chances; es el que se usa en casos y controles",
@@ -1136,13 +1226,15 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
            derecha = "pnorm(z, lower.tail = FALSE)   # valor p, cola derecha"))
 }
 
-.menu_relacional <- function(b, tipo) {
-  if (tipo == "categorica") return(.cruce(b))
-  n <- .elegir("¿Qué relación?", c("Correlación entre dos variables (Pearson)",
-                                   "Correlación por orden (Spearman)",
-                                   "Regresión con una o más variables",
-                                   "Regresión jerárquica, por pasos"))
+.menu_relacional <- function(b) {
+  n <- .elegir("¿QUÉ RELACIÓN QUIERES VER?", c("Entre dos números (correlación de Pearson)",
+                                   "Entre dos números, por orden (correlación de Spearman)",
+                                   "Explicar un número con una o más variables (regresión)",
+                                   "Lo mismo, pero por pasos (regresión jerárquica)",
+                                   "Entre dos categorías (chi cuadrado)"))
   if (n == 0) .volver()
+  if (n == 5) return(.cruce(b))
+  tipo <- "numerica"
   if (n <= 2) {
     x <- .elegir_variable(b, tipo, "Primera variable:")
     y <- .elegir_variable(b, tipo, "Segunda variable:", sin = x)
@@ -1185,17 +1277,19 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
   }
 }
 
-.menu_graficos <- function(b, tipo) {
-  if (tipo == "categorica") {
-    n <- .elegir("¿Qué gráfico?", c("Barras (pilares)", "Torta"))
-    if (n == 0) .volver()
+.menu_graficos <- function(b) {
+  n <- .elegir("¿QUÉ GRÁFICO?", c("Barras: porcentaje de cada categoría", "Torta: partes de un total",
+                                  "Histograma: cómo se reparte un número", "Cajas: un número según grupos",
+                                  "Nube de puntos: dos números", "Línea: un promedio a lo largo del tiempo"))
+  if (n == 0) .volver()
+  tipo <- if (n <= 2) "categorica" else "numerica"
+  if (n <= 2) {
     v <- .elegir_variable(b, tipo, "¿Qué variable?"); ti <- paste0(", main = ", .txt(v), ")")
     if (n == 1) return(.hacer(paste("Gráfico de barras de", v),
       paste0("barplot(100 * prop.table(table(", .ref(v), ")), ylab = \"Porcentaje\"", ti), barras(b[[v]], titulo = v)))
     return(.hacer(paste("Gráfico de torta de", v), paste0("pie(table(", .ref(v), ")", ti), torta(b[[v]], titulo = v)))
   }
-  n <- .elegir("¿Qué gráfico?", c("Histograma", "Cajas por grupo", "Nube de puntos", "Línea"))
-  if (n == 0) .volver()
+  n <- n - 2
   if (n == 1) {
     v <- .elegir_variable(b, tipo, "¿Qué variable?")
     return(.hacer(paste("Histograma de", v),
@@ -1312,6 +1406,396 @@ abrir <- function(archivo = file.choose(), etiquetas = TRUE) {
   switch(k, b, .menu_filtro(completa), .quitar_filtro(completa))
 }
 
+# ---------- Agrupar: crear intervalos o juntar categorías ----------
+
+# Cortes: desde qué valor empieza cada tramo nuevo. c(30, 45) da: menos de 30, 30 a 44, 45 o más.
+.etiquetas_tramos <- function(cortes, entero) {
+  k <- length(cortes); f <- vapply(cortes, .corto, "")
+  entero <- entero && all(cortes == round(cortes))
+  medio <- if (k > 1) vapply(seq_len(k - 1), function(i) {
+    if (!entero) return(paste(f[i], "a menos de", f[i + 1]))
+    if (cortes[i + 1] - cortes[i] == 1) f[i] else paste(f[i], "a", .corto(cortes[i + 1] - 1))
+  }, "") else character(0)
+  c(paste("Menos de", f[1]), medio, paste(f[k], "o más"))
+}
+
+agrupar <- function(x, cortes) {
+  .numerica(x); cortes <- sort(unique(cortes))
+  droplevels(cut(x, c(-Inf, cortes, Inf), right = FALSE,
+                 labels = .etiquetas_tramos(cortes, all(x == round(x), na.rm = TRUE))))
+}
+
+.leer_cortes <- function(texto = "Cortes, separados por un espacio, por ejemplo 30 45 (o v para volver): ") {
+  repeat {
+    x <- .leer(texto)
+    if (tolower(x) == "v") .volver()
+    p <- if (grepl("[; ]", x)) strsplit(gsub(",(?=[; ])", "", x, perl = TRUE), "[; ]+")[[1]] else strsplit(x, ",")[[1]]
+    p <- gsub("[$%]", "", p); mil <- grepl("^-?[0-9]{1,3}([.][0-9]{3})+(,[0-9]+)?$", p)
+    p[mil] <- gsub(".", "", p[mil], fixed = TRUE)
+    n <- suppressWarnings(as.numeric(sub(",", ".", p)))
+    if (length(n) > 0 && !anyNA(n)) return(sort(unique(n)))
+    cat("No entendí. Escribe solo números separados por un espacio.\n")
+  }
+}
+
+.nombre_nuevo <- function(b, sugerido) {
+  libre <- function(n) { m <- n; i <- 2; while (m %in% names(b)) { m <- paste0(n, "_", i); i <- i + 1 }; m }
+  sugerido <- libre(sugerido)
+  n <- gsub("[^[:alnum:]_.]+", "_", .leer(paste0("Nombre de la variable nueva (Enter para llamarla ", sugerido, "): ")))
+  if (n == "") return(sugerido)
+  if (grepl("^[^[:alpha:]]", n)) n <- paste0("v_", n)
+  m <- libre(n); if (m != n) cat("Ese nombre ya existe, así que la llamé ", m, ".\n", sep = "")
+  m
+}
+
+.tramos <- function(base, completa) {
+  v <- .elegir_variable(completa, "numerica", "¿Qué número quieres separar en intervalos?"); x <- completa[[v]]
+  z <- x[!is.na(x)]; if (length(unique(z)) < 3) stop("Esa variable tiene muy pocos valores distintos para agruparla.", call. = FALSE)
+  entero <- all(z == round(z))
+  cat("\n", v, " va de ", .corto(min(z)), " a ", .corto(max(z)), ". La mediana es ", .corto(median(z)), ".\n", sep = "")
+  k <- .elegir("¿CÓMO ARMO LOS INTERVALOS?",
+               c("Yo digo los cortes. Por ejemplo, 30 y 45: menos de 30, 30 a 44, 45 o más",
+                 "Todos del mismo ancho. Por ejemplo, de 10 en 10",
+                 "Grupos con una cantidad parecida de casos. Por ejemplo, 4 grupos (cuartiles)"))
+  if (k == 0) .volver()
+  if (k == 1) {
+    cat("Escribe desde qué valor empieza cada tramo nuevo.\n"); cortes <- .leer_cortes()
+  } else if (k == 2) {
+    a <- .leer_valor("¿De cuánto en cuánto? "); if (a <= 0) stop("El ancho tiene que ser mayor que cero.", call. = FALSE)
+    if ((max(z) - min(z)) / a > 30) stop("Saldrían más de 30 intervalos. Usa un ancho mayor.", call. = FALSE)
+    cortes <- round(seq(floor(min(z) / a) * a, max(z) + a, by = a), 10)
+  } else {
+    q <- .leer_valor("¿Cuántos grupos? (de 2 a 10) ")
+    if (!q %in% 2:10) stop("Tienen que ser entre 2 y 10 grupos.", call. = FALSE)
+    cortes <- unname(quantile(base[[v]], seq_len(q - 1) / q, na.rm = TRUE))   # sobre los casos en uso
+    cortes <- if (entero) ceiling(cortes) else if (diff(range(z)) > 1) round(cortes, 2) else signif(cortes, 6)
+  }
+  cortes <- sort(unique(cortes))
+  if (k != 2) cortes <- cortes[cortes > min(z) & cortes <= max(z)]
+  if (length(cortes) == 0) stop("Con esos cortes todos quedan en el mismo grupo.", call. = FALSE)
+  if (k == 3 && length(cortes) < q - 1) cat("Hay muchos valores repetidos, así que salieron menos grupos: ", length(cortes) + 1, ".\n", sep = "")
+  e <- .etiquetas_tramos(cortes, entero); br <- c(-Inf, cortes, Inf)
+  hay <- table(cut(z, br, right = FALSE, labels = FALSE))   # en "mismo ancho", saca las puntas vacías
+  r <- range(as.numeric(names(hay)))
+  br <- br[r[1]:(r[2] + 1)]; e <- e[r[1]:r[2]]
+  if (length(e) < 2) stop("Con ese ancho todos quedan en el mismo grupo. Usa uno menor.", call. = FALSE)
+  nom <- .nombre_nuevo(completa, paste0(v, "_tramos"))
+  num <- vapply(br, function(i) format(i, scientific = FALSE, trim = TRUE, digits = 15), "")
+  list(nombre = nom, titulo = paste0("Agrupar ", v, " en intervalos: ", nom), numero = TRUE,
+       cod = paste0("BASE$", .nom(nom), " <- droplevels(cut(BASE$", .nom(v), ", breaks = c(", paste(num, collapse = ", "),
+                    "), right = FALSE, labels = ", .cols(e), "))"),
+       f = function(b) droplevels(cut(b[[v]], br, right = FALSE, labels = e)))
+}
+
+.juntar <- function(completa) {
+  v <- .elegir_variable(completa, "categorica", "¿De qué variable quieres juntar categorías?", grupos = c(3, 40))
+  g <- levels(droplevels(factor(completa[[v]]))); destino <- setNames(g, g)
+  repeat {
+    cat("\n¿Cuáles quieres JUNTAR en una sola?\n")
+    cat(paste0("  ", seq_along(g), ". ", g, ifelse(destino != g, paste0("  -> ", destino), "")), sep = "\n"); cat("  0. Volver\n")
+    n <- suppressWarnings(as.numeric(strsplit(.leer("Escribe dos o más números separados por coma: "), "[, ]+")[[1]]))
+    if (length(n) == 1 && !is.na(n) && n == 0) .volver()
+    if (length(unique(n)) < 2 || !all(n %in% seq_along(g))) { cat("No entendí. Por ejemplo: 1,3\n"); next }
+    repeat { nn <- .leer("¿Cómo se llama el grupo nuevo? "); if (nn != "") break }
+    destino[unique(n)] <- nn
+    if (length(unique(destino)) < 2) { cat("Así todos quedan en un solo grupo. Empieza de nuevo.\n"); destino[] <- g; next }
+    s <- .elegir(paste0("Va quedando: ", paste(unique(destino), collapse = " / "), ". ¿Junto otras?"), c("No, así está bien", "Sí, juntar otras"))
+    if (s == 0) .volver()
+    if (s == 1) break
+  }
+  nom <- .nombre_nuevo(completa, paste0(v, "_agrupada")); niv <- unique(unname(destino)); a <- paste0("BASE$", .nom(nom))
+  camb <- Filter(function(d) !identical(g[destino == d], d), niv)
+  list(nombre = nom, titulo = paste0("Juntar categorías de ", v, ": ", nom), numero = FALSE,
+       cod = c(paste0(a, " <- as.character(BASE$", .nom(v), ")"),
+               vapply(camb, function(d) paste0(a, "[BASE$", .nom(v), " %in% ", .cols(g[destino == d]), "] <- ", .txt(d)), "", USE.NAMES = FALSE),
+               paste0(a, " <- droplevels(factor(", a, ", levels = ", .cols(niv), "))")),
+       f = function(b) droplevels(factor(unname(destino[as.character(b[[v]])]), levels = niv)))
+}
+
+.copia <- "   # también en la copia completa"
+
+.menu_agrupar <- function(base, completa) {
+  k <- .elegir("¿QUÉ QUIERES AGRUPAR?", c("Un número en intervalos. Por ejemplo, edad en tramos",
+                                          "Categorías: juntar varias en una. Por ejemplo, Norte y Centro"))
+  if (k == 0) .volver()
+  v <- if (k == 1) .tramos(base, completa) else .juntar(completa)
+  base[[v$nombre]] <- v$f(base); completa[[v$nombre]] <- v$f(completa)
+  .hacer(v$titulo, c(gsub("BASE$", "base$", v$cod, fixed = TRUE),
+                     paste0(gsub("BASE$", "base_completa$", v$cod, fixed = TRUE), .copia),
+                     paste0("table(", .ref(v$nombre), ", useNA = \"ifany\")")), NULL)
+  x <- base[[v$nombre]]; t <- table(x)
+  cat("\nListo: creé la variable ", v$nombre, ". La original no cambió.\n\n", sep = "")
+  print(data.frame(grupo = names(t), casos = as.vector(t), porcentaje = .pct(as.vector(t) / sum(t))), row.names = FALSE)
+  if (anyNA(x)) cat("Sin dato: ", sum(is.na(x)), "\n", sep = "")
+  if (min(t) < 5) cat("Ojo: hay grupos con menos de 5 casos. Conviene juntarlos con otro.\n")
+  if (v$numero) .linea("Aparece con ese nombre en las listas de variables. Sirve para describir y hacer gráficos; para pruebas de hipótesis ",
+                       "suele ser mejor el número original, porque al agrupar se pierde información.")
+  else cat("Aparece con ese nombre en las listas de variables.\n")
+  list(base = base, completa = completa)
+}
+
+# ---------- Corregir datos: NA, nombres, tipos, un dato puntual, repetidas ----------
+# Todo se hace sobre la base en R. El archivo original nunca se toca.
+
+.clave <- function(x) {   # "MUJER ", "mujer" y "Mujer" dan la misma clave
+  x <- tolower(gsub("[[:space:]\u00a0]+", " ", x)); x <- gsub("^ | $", "", x)
+  chartr("\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1", "aeiouun", x)
+}
+.cita <- function(x) ifelse(x == "", "(vacío)", paste0("\"", x, "\""))
+.ncod <- function(i) vapply(i, function(k) format(k, scientific = FALSE, trim = TRUE, digits = 15), "", USE.NAMES = FALSE)
+.confirma <- function(texto) if (.elegir(texto, c("Sí, hazlo", "No, déjalo como estaba")) != 1) .volver()
+.varios <- function(pregunta, op) {
+  repeat {
+    cat("\n", pregunta, "\n", sep = ""); cat(paste0("  ", seq_along(op), ". ", op), sep = "\n"); cat("  0. Volver\n")
+    n <- suppressWarnings(as.numeric(strsplit(.leer("Escribe uno o más números separados por coma: "), "[, ]+")[[1]]))
+    if (length(n) == 1 && !is.na(n) && n == 0) .volver()
+    if (length(n) > 0 && all(n %in% seq_along(op))) return(unique(n))
+    cat("No entendí. Por ejemplo: 1,3\n")
+  }
+}
+.conteo <- function(x) { t <- table(as.character(x)); setNames(as.vector(t), names(t)) }
+.lista_corta <- function(x, max) {
+  t <- .conteo(x); if (length(t) == 0) stop("Esa variable no tiene datos.", call. = FALSE)
+  if (length(t) > max) stop("Esa variable tiene ", length(t), " valores distintos: son demasiados para una lista.", call. = FALSE)
+  t
+}
+
+# Cada corrección devuelve: base nueva, título, código y mensaje
+# Variable -> qué valores -> reemplazar por. Sirve para nombres, números y NA.
+.un_reemplazo <- function(b, v) {
+  x <- b[[v]]; r <- .ref(v); num <- is.numeric(x)
+  if (num) {
+    z <- x[!is.na(x)]
+    if (length(z) > 0) cat("\n", v, " va de ", .corto(min(z)), " a ", .corto(max(z)), ". Sin dato: ", sum(is.na(x)), ".\n", sep = "")
+    k <- .elegir(paste0("¿QUÉ VALORES DE ", v, " QUIERES REEMPLAZAR?"),
+                 c("Todos los IGUALES a", "Todos los DISTINTOS de", "Todos los MENORES que", "Todos los MENORES O IGUALES a",
+                   "Todos los MAYORES que", "Todos los MAYORES O IGUALES a", "Todos los que están ENTRE dos valores (los incluye)", "Los que están sin dato (NA)"))
+    if (k == 0) .volver()
+    if (k <= 2) {
+      a <- .leer_cortes("¿Qué valor? Si son varios, sepáralos con un espacio (o v para volver): ")
+      si <- x %in% a; if (k == 2) si <- !si & !is.na(x)
+      cond <- if (length(a) == 1) paste(r, if (k == 1) "==" else "!=", .ncod(a))
+              else paste0(if (k == 2) "!", r, " %in% c(", paste(.ncod(a), collapse = ", "), ")", if (k == 2) paste0(" & !is.na(", r, ")"))
+      que <- paste(c("iguales a", "distintos de")[k], paste(.corto1(a), collapse = " o "))
+    } else if (k <= 6) {
+      op <- c("<", "<=", ">", ">=")[k - 2]; a <- .leer_valor("¿Qué valor? "); si <- do.call(op, list(x, a)); cond <- paste(r, op, .ncod(a))
+      que <- paste(c("menores que", "menores o iguales a", "mayores que", "mayores o iguales a")[k - 2], .corto(a))
+    } else if (k == 7) {
+      a <- sort(c(.leer_valor("Desde: "), .leer_valor("Hasta: "))); si <- x >= a[1] & x <= a[2]
+      cond <- paste0(r, " >= ", .ncod(a[1]), " & ", r, " <= ", .ncod(a[2])); que <- paste("entre", .corto(a[1]), "y", .corto(a[2]))
+    }
+    sin <- k == 8
+  } else {
+    k <- .elegir(paste0("¿QUÉ VALORES DE ", v, " QUIERES REEMPLAZAR?"),
+                 c("Todos los IGUALES a", "Todos los DISTINTOS de", "Los que están sin dato (NA)"))
+    if (k == 0) .volver()
+    sin <- k == 3
+    if (!sin) {
+      t <- .conteo(x)
+      a <- if (length(t) <= 60) names(t)[.varios("Elige el valor", paste0(.cita(names(t)), "  (", t, if (length(t)) " casos)"))]
+           else .leer("Escribe el valor tal como aparece: ")
+      si <- as.character(x) %in% a; if (k == 2) si <- !si & !is.na(x)
+      cond <- if (length(a) == 1) paste(r, if (k == 1) "==" else "!=", .txt(a))
+              else paste0(if (k == 2) "!", r, " %in% ", .cols(a), if (k == 2) paste0(" & !is.na(", r, ")"))
+      que <- paste(c("iguales a", "distintos de")[k], paste(.cita(a), collapse = " o "))
+    }
+  }
+  if (sin) { si <- is.na(x); cond <- paste0("is.na(", r, ")"); que <- "sin dato" }
+  si <- which(si); if (length(si) == 0) stop("Ningún caso cumple eso, así que no cambié nada.", call. = FALSE)
+  repeat { n <- .leer("REEMPLAZAR POR (escribe NA para dejarlo sin dato, o v para volver): "); if (n != "") break }
+  if (tolower(n) == "v") .volver()
+  cod <- character(0); na <- n == "NA"
+  if (na && sin) stop("Esos casos ya están sin dato.", call. = FALSE)
+  nn <- if (num && !na) .a_numero(n) else NA
+  aviso <- if (sin) "\nOjo: vas a inventar un dato que falta. Hazlo solo si sabes con seguridad cuál es." else ""
+  if (num && !na && is.na(nn)) aviso <- paste0(aviso, "\nOjo: ", .cita(n), " no es un número, así que ", v, " pasará a ser una categoría.")
+  .confirma(paste0("En ", v, " voy a cambiar ", length(si), if (length(si) == 1) " caso" else " casos", ". Los ", if (sin) "que están ", que, " quedan como ", if (na) "NA" else if (num && !is.na(nn)) .corto(nn) else .cita(n), ".", aviso, "\n¿Está bien?"))
+  if (na) { x[si] <- NA; val <- "NA" }
+  else if (num && !is.na(nn)) { x[si] <- nn; val <- .ncod(nn) }
+  else {
+    val <- .txt(n)
+    if (is.factor(x)) { if (!n %in% levels(x)) { cod <- paste0("levels(", r, ") <- c(levels(", r, "), ", val, ")"); levels(x) <- c(levels(x), n) } }
+    x <- if (num || is.logical(x)) as.character(x) else x
+    x[si] <- n
+  }
+  cod <- c(cod, paste0(r, "[which(", cond, ")] <- ", val))
+  if (is.factor(x)) { x <- droplevels(x); cod <- c(cod, paste0(r, " <- droplevels(", r, ")")) }
+  b[[v]] <- x
+  list(b = b, cod = cod, dice = paste0(que, " por ", if (na) "NA" else n), n = length(si))
+}
+.corto1 <- function(a) vapply(a, .corto, "")
+.a_numero <- function(n) {
+  if (grepl("^-?[0-9]{1,3}([.][0-9]{3})+(,[0-9]+)?$", n)) n <- gsub(".", "", n, fixed = TRUE)
+  suppressWarnings(as.numeric(sub(",", ".", n, fixed = TRUE)))
+}
+
+.corr_reemplazar <- function(b) {
+  v <- .elegir_variable(b, "cualquiera", "¿En qué VARIABLE quieres reemplazar?"); cod <- dice <- character(0); tot <- 0
+  repeat {
+    h <- tryCatch(.un_reemplazo(b, v), volver = function(e) "salir",
+                  error = function(e) { cat("\nNo se pudo: ", conditionMessage(e), "\n", sep = ""); NULL })
+    if (identical(h, "salir")) { if (tot == 0) .volver(); break }
+    if (!is.null(h)) {
+      b <- h$b; cod <- c(cod, h$cod); dice <- c(dice, h$dice); tot <- tot + h$n
+      cat("\nHecho: ", h$n, if (h$n == 1) " caso cambiado.\n" else " casos cambiados.\n", sep = ""); .como_quedo(b[[v]])
+    }
+    if (.elegir(paste0("¿Otro reemplazo en ", v, "?"), c("No, terminé", "Sí")) != 2) break
+  }
+  if (tot == 0) .volver()
+  list(b = b, titulo = paste0("Reemplazar en ", v, ": ", paste(dice, collapse = "; ")), cod = cod, dice = paste0("Los cambios en ", v, " quedaron anotados en tu sintaxis."))
+}
+.como_quedo <- function(x) {
+  if (is.numeric(x) && length(unique(x)) > 15) {
+    z <- x[!is.na(x)]; if (length(z)) cat("Ahora va de ", .corto(min(z)), " a ", .corto(max(z)), ". Sin dato: ", sum(is.na(x)), ".\n", sep = "")
+  } else {
+    t <- .conteo(x); if (length(t) > 40) return(invisible())
+    print(data.frame(valor = c(names(t), if (anyNA(x)) "sin dato (NA)"), casos = c(unname(t), if (anyNA(x)) sum(is.na(x)))), row.names = FALSE)
+  }
+}
+
+.corr_nombres <- function(b) {
+  v <- .elegir_variable(b, "cualquiera", "¿En qué variable quieres arreglar los nombres?"); x <- b[[v]]; r <- .ref(v); fa <- is.factor(x)
+  t <- .lista_corta(x, 60); g <- names(t); destino <- setNames(g, g)
+  clave <- .clave(g)
+  for (cl in unique(clave[duplicated(clave)])) {
+    if (cl == "") next
+    i <- which(clave == cl); mejor <- trimws(gsub("[[:space:]\u00a0]+", " ", g[i][which.max(t[i])]))
+    k <- .elegir(paste0("Estos parecen ser lo mismo: ", paste0(.cita(g[i]), " (", t[i], ")", collapse = ", "), ". ¿Los uno?"),
+                 c(paste0("Sí, todos como ", .cita(mejor)), "Sí, pero con otro nombre", "No, son distintos"), "Cancelar")
+    if (k == 0) .volver()
+    if (k == 2) repeat { mejor <- .leer("¿Qué nombre les pongo? "); if (mejor != "") break }
+    if (k <= 2) destino[i] <- mejor
+  }
+  repeat {
+    k <- .elegir(paste0("Los nombres van quedando así: ", paste(.cita(unique(destino)), collapse = ", "), ". ¿Cambio algún otro?"),
+                 c("No, así está bien", "Sí, cambiar otro. Por ejemplo, M por Mujer, o 1 por Hombre"), "Cancelar")
+    if (k == 0) .volver()
+    if (k == 1) break
+    u <- unique(unname(destino)); n <- .varios("¿Cuáles cambio?", .cita(u))
+    repeat { nn <- .leer("¿Qué nombre les pongo? "); if (nn != "") break }
+    destino[destino %in% u[n]] <- nn
+  }
+  camb <- unique(unname(destino[destino != g]))
+  if (length(camb) == 0) stop("No había nada que cambiar.", call. = FALSE)
+  cod <- character(0)
+  if (is.numeric(x) || is.logical(x)) cod <- paste0(r, " <- as.character(", r, ")")
+  s <- if (fa) paste0("levels(", r, ")") else r
+  cod <- c(cod, vapply(camb, function(d) paste0(s, "[", s, " %in% ", .cols(g[destino == d]), "] <- ", .txt(d)), "", USE.NAMES = FALSE))
+  nuevo <- unname(destino[as.character(x)])
+  if (fa) { l <- levels(x); l2 <- ifelse(l %in% g, destino[l], l); nuevo <- x; levels(nuevo) <- unname(l2) }
+  antes <- length(g); b[[v]] <- nuevo
+  list(b = b, titulo = paste("Homogeneizar nombres de", v), cod = c(cod, paste0("table(", r, ", useNA = \"ifany\")")),
+       dice = paste0(v, " pasó de ", antes, " a ", length(unique(destino)), " categorías."), tabla = nuevo)
+}
+
+.corr_tipo <- function(b) {
+  v <- .elegir_variable(b, "cualquiera", "¿A qué variable le cambio el tipo?"); x <- b[[v]]; r <- .ref(v)
+  if (is.numeric(x)) {
+    .confirma(paste0(v, " está como número. ¿La paso a categoría?"))
+    b[[v]] <- factor(x)
+    return(list(b = b, titulo = paste("Pasar", v, "a categoría"), cod = paste0(r, " <- factor(", r, ")"), dice = paste0(v, " ahora es una categoría.")))
+  }
+  z <- trimws(as.character(x)); z[z == ""] <- NA; con <- z[!is.na(z)]
+  mil <- "^-?[0-9]{1,3}([.][0-9]{3})+$"; coma <- any(grepl(",[0-9]+$", con))
+  puntos <- grepl(".", con, fixed = TRUE) & grepl("^-?[0-9.]+$", con)
+  quita <- coma || (any(puntos) && all(grepl(mil, con[puntos])))
+  if (quita && !coma) {
+    k <- .elegir(paste0("Hay números como ", con[puntos][1], ". ¿Qué es el punto?"), c("Separador de miles (1.200 es mil doscientos)", "Decimal (1.200 es uno coma dos)"))
+    if (k == 0) .volver()
+    quita <- k == 1
+  }
+  w <- z; if (quita) w <- gsub(".", "", w, fixed = TRUE); w <- sub(",", ".", w, fixed = TRUE)
+  n <- suppressWarnings(as.numeric(w)); malos <- unique(z[!is.na(z) & is.na(n)])
+  if (all(is.na(n))) stop("Ninguno de esos valores es un número. Déjala como categoría.", call. = FALSE)
+  if (length(malos) > 0) cat("\nEstos no son números y quedarían como NA: ", paste(.cita(head(malos, 10)), collapse = ", "), if (length(malos) > 10) " y otros", ".\n", sep = "")
+  .confirma(paste0("Voy a pasar ", v, " a número. ¿Está bien?"))
+  b[[v]] <- n; e <- paste0("trimws(as.character(", r, "))")
+  if (quita) e <- paste0("gsub(\".\", \"\", ", e, ", fixed = TRUE)")
+  list(b = b, titulo = paste("Pasar", v, "a número"), cod = paste0(r, " <- suppressWarnings(as.numeric(sub(\",\", \".\", ", e, ", fixed = TRUE)))"),
+       dice = paste0(v, " ahora es número: va de ", .corto(min(n, na.rm = TRUE)), " a ", .corto(max(n, na.rm = TRUE)), ", con ", sum(is.na(n)), " datos perdidos."))
+}
+
+.corr_uno <- function(b) {
+  k <- .elegir("¿Cómo encuentro a la persona?", c("Por su ID u otra variable", "Por el número de fila en la planilla"))
+  if (k == 0) .volver()
+  if (k == 2) {
+    i <- .leer_numero("Número de fila: "); if (!i %in% seq_len(nrow(b))) stop("Esa fila no existe.", call. = FALSE)
+    donde <- .ncod(i); quien <- paste("fila", i)
+  } else {
+    id <- .elegir_variable(b, "cualquiera", "¿Con qué variable la busco?"); a <- .leer(paste0("¿Qué valor tiene en ", id, "? "))
+    i <- which(if (is.numeric(b[[id]])) b[[id]] == suppressWarnings(as.numeric(sub(",", ".", a))) else as.character(b[[id]]) == a)
+    if (length(i) == 0) stop("No encontré a nadie con ese valor.", call. = FALSE)
+    if (length(i) > 1) stop("Hay ", length(i), " casos con ese valor (filas ", paste(head(i, 10), collapse = ", "), "). Búscala por número de fila.", call. = FALSE)
+    donde <- paste0("which(", .ref(id), " == ", if (is.numeric(b[[id]])) .ncod(b[[id]][i]) else .txt(a), ")"); quien <- paste(id, "=", a)
+  }
+  cat("\nEste es el caso:\n"); print(as.data.frame(t(vapply(b[i, , drop = FALSE], as.character, ""))), row.names = FALSE)
+  v <- .elegir_variable(b, "cualquiera", "¿Qué dato le corrijo?"); x <- b[[v]]; r <- .ref(v); viejo <- as.character(x[i])
+  n <- .leer(paste0("Ahora dice ", if (is.na(viejo)) "NA" else viejo, ". ¿Qué debe decir? (escribe NA si no se sabe): "))
+  if (n == "") .volver()
+  cod <- character(0)
+  if (toupper(n) == "NA") { n <- NA; val <- "NA" }
+  else if (is.numeric(x)) {
+    n <- suppressWarnings(as.numeric(sub(",", ".", if (grepl("^-?[0-9]{1,3}([.][0-9]{3})+(,[0-9]+)?$", n)) gsub(".", "", n, fixed = TRUE) else n)))
+    if (is.na(n)) stop(v, " es un número, así que el dato nuevo también tiene que serlo.", call. = FALSE)
+    val <- .ncod(n)
+  } else {
+    val <- .txt(n)
+    if (!n %in% as.character(x)) .confirma(paste0(.cita(n), " no existe todavía en ", v, ". ¿Lo agrego como una categoría nueva?"))
+    if (is.factor(x) && !n %in% levels(x)) { cod <- paste0("levels(", r, ") <- c(levels(", r, "), ", val, ")"); levels(x) <- c(levels(x), n) }
+  }
+  x[i] <- n; b[[v]] <- x
+  list(b = b, titulo = paste0("Corregir un dato: ", v, " en ", quien), cod = c(cod, paste0(r, "[", donde, "] <- ", val)),
+       dice = paste0(v, " pasó de ", if (is.na(viejo)) "NA" else viejo, " a ", if (is.na(n)) "NA" else if (is.numeric(n)) .corto(n) else n, "."))
+}
+
+.corr_repetidas <- function(b) {
+  k <- .elegir("¿Qué repetidos busco?", c("Filas idénticas en todo", "Mismo ID, aunque cambie algún otro dato"))
+  if (k == 0) .volver()
+  if (k == 1) { d <- duplicated(b); cod <- "base <- base[!duplicated(base), ]"; que <- "filas idénticas" }
+  else { id <- .elegir_variable(b, "cualquiera", "¿Cuál es el ID?"); x <- b[[id]]; d <- duplicated(x) & !is.na(x)
+         cod <- paste0("base <- base[!(duplicated(", .ref(id), ") & !is.na(", .ref(id), ")), ]"); que <- paste("casos con el mismo", id) }
+  if (!any(d)) stop("No hay ", que, ". No cambié nada.", call. = FALSE)
+  todas <- if (k == 1) d | duplicated(b, fromLast = TRUE) else x %in% x[d]
+  cat("\nEstos son los repetidos (el primer número es la fila):\n"); m <- b[todas, , drop = FALSE]
+  if (k == 2) m <- m[order(m[[id]]), , drop = FALSE]
+  print(head(m, 20))
+  .confirma(paste0("Voy a borrar ", sum(d), " y dejar el primero de cada uno", if (k == 2) ". Si los datos son distintos, revisa antes cuál es el correcto", ". ¿Está bien?"))
+  a <- attr(b, "descripcion"); b <- b[!d, , drop = FALSE]; rownames(b) <- NULL; attr(b, "descripcion") <- a
+  list(b = b, titulo = paste("Quitar", que), cod = c(cod, "rownames(base) <- NULL"), dice = paste0("Quedaron ", nrow(b), " filas."))
+}
+
+.corr_variable <- function(b) {
+  v <- .elegir_variable(b, "cualquiera", "¿A qué variable le cambio el nombre?"); n <- .nombre_nuevo(b, paste0(v, "_nueva"))
+  d <- attr(b, "descripcion"); if (!is.null(d)) names(d)[names(d) == v] <- n
+  names(b)[names(b) == v] <- n; attr(b, "descripcion") <- d
+  list(b = b, titulo = paste("Cambiar el nombre de", v, "por", n), cod = paste0("names(base)[names(base) == ", .txt(v), "] <- ", .txt(n)), dice = paste0(v, " ahora se llama ", n, "."))
+}
+
+.guardar_base <- function(b) {
+  f <- paste0("base_corregida_", format(Sys.time(), "%Y-%m-%d_%H%M%S"), ".csv"); con <- file(f, open = "wb"); on.exit(close(con))
+  writeBin(as.raw(c(0xef, 0xbb, 0xbf)), con)   # para que Excel muestre bien las tildes
+  writeLines(enc2utf8(utils::capture.output(utils::write.csv2(b, row.names = FALSE, na = ""))), con, useBytes = TRUE)
+  cat("\nListo: guardé la base corregida en\n ", normalizePath(f, winslash = "/"), "\nEs un archivo nuevo. El original sigue igual.\n")
+}
+
+.menu_corregir <- function(base, completa) {
+  k <- .elegir("¿QUÉ QUIERES CORREGIR? (tu archivo original no se toca)",
+    c("Reemplazar: eliges variable, valor y por cuál cambiarlo (también por NA)",
+      "Homogeneizar nombres: busca solo los repetidos, como mujer, MUJER y \"Mujer \"",
+      "Cambiar el tipo: de texto a número, o de número a categoría",
+      "Corregir el dato de una persona", "Quitar repetidos", "Cambiar el nombre de una variable",
+      "Guardar la base corregida en un archivo nuevo"))
+  if (k == 0) .volver()
+  if (k == 7) { .guardar_base(completa); return(list(base = base, completa = completa)) }
+  if (!is.null(.sesion$filtro)) cat("\nLas correcciones se hacen sobre todos los casos, así que al terminar quito el filtro.\n")
+  h <- list(.corr_reemplazar, .corr_nombres, .corr_tipo, .corr_uno, .corr_repetidas, .corr_variable)[[k]](completa)
+  if (!is.null(.sesion$filtro)) .quitar_filtro(completa)
+  .hacer(h$titulo, c(h$cod, paste0("base_completa <- base", .copia)), NULL)
+  cat("\nListo. ", h$dice, "\n", sep = "")
+  if (!is.null(h$tabla)) { t <- .conteo(h$tabla); print(data.frame(categoria = names(t), casos = unname(t)), row.names = FALSE) }
+  list(base = h$b, completa = h$b)
+}
+
 inicio <- function(base = NULL) {
   nombre <- paste(deparse(substitute(base)), collapse = "")
   if (is.null(base)) base <- tryCatch(.elegir_base(), error = function(e) { cat("\n", conditionMessage(e), "\n", sep = ""); NULL })
@@ -1322,12 +1806,16 @@ inicio <- function(base = NULL) {
     if (!is.null(.sesion$filtro))
       cat("\n[Filtro activo: ", .sesion$filtro, ". ", nrow(base), " de ", nrow(completa), " casos]\n", sep = "")
     k <- length(.sesion$pasos)
-    t <- .elegir("¿QUÉ TIPO DE DATO QUIERES ANALIZAR?",
-                 c("Categoría (sexo, región, sí o no)", "Número (edad, puntaje, ingresos)",
-                   "No sé: muéstrame qué variables hay", "Calcular un tamaño de muestra",
-                   paste0("Guardar lo que hice como sintaxis de R (llevas ", k, if (k == 1) " análisis anotado)" else " análisis anotados)"),
-                   "Ver la base de datos como planilla (se abre aparte)",
-                   "Filtrar: elegir qué casos mantener"), "Salir")
+    t <- .elegir("¿QUÉ QUIERES HACER?",
+                 c("Describir una variable: promedio, mediana, porcentajes",
+                   "Tablas: frecuencias, contingencia y promedios por grupo",
+                   "Inferencia: probar una hipótesis (t, ANOVA, proporciones, chi cuadrado)",
+                   "Relacional: ver si dos o más variables van juntas (correlación, regresión)",
+                   "Riesgos: risk ratio, odds ratio y hazard ratio",
+                   "Gráficos",
+                   "Preparar la base: revisarla, verla, filtrar, agrupar o corregir",
+                   "Calcular un tamaño de muestra",
+                   paste0("Guardar lo que hice como sintaxis de R (llevas ", k, if (k == 1) " paso anotado)" else " pasos anotados)")), "Salir")
     if (t == 0) {
       if (!.sesion$guardada) {
         g <- .elegir("¿Guardo tu sintaxis de R antes de salir?", c("Sí", "No"), "Volver al menú")
@@ -1336,32 +1824,27 @@ inicio <- function(base = NULL) {
       }
       cat("Listo. Para volver, escribe inicio()\n"); return(invisible())
     }
-    if (t == 5) { .guardar_seguro(); next }
-    if (t == 6) { ver_base(base); .leer("Aprieta Enter para volver al menú "); next }
-    if (t == 7) {
-      base <- tryCatch(.preguntar_filtro(base, completa), volver = function(e) base,
-                       error = function(e) { cat("\nNo se pudo: ", conditionMessage(e), "\n", sep = ""); base })
-      next
-    }
+    if (t == 9) { .guardar_seguro(); next }
     tryCatch({
-      if (t == 3) .hacer("Revisar la base", c("str(base)", "summary(base)", "colSums(is.na(base))   # datos perdidos"), revisar(base))
-      else if (t == 4) {
+      if (t == 7) {
+        q <- .elegir("¿QUÉ LE HAGO A LA BASE?",
+                     c("Revisar qué variables hay y cuántos datos faltan", "Verla como planilla (se abre aparte)",
+                       "Filtrar: elegir qué casos mantener", "Agrupar: crear intervalos o juntar categorías",
+                       "Corregir: reemplazar valores, homogeneizar nombres, cambiar tipos, quitar repetidos"))
+        if (q == 0) .volver()
+        if (q == 1) .hacer("Revisar la base", c("str(base)", "summary(base)", "colSums(is.na(base))   # datos perdidos"), revisar(base))
+        if (q == 2) ver_base(base)
+        if (q == 3) base <- .preguntar_filtro(base, completa)
+        if (q >= 4) { r <- (if (q == 4) .menu_agrupar else .menu_corregir)(base, completa); base <- r$base; completa <- r$completa }
+      } else if (t == 8) {
         N <- suppressWarnings(as.numeric(gsub("[. ]", "", .leer("¿Cuántas personas hay en la población? (Enter si es enorme): "))))
         if (is.na(N)) N <- Inf
         .hacer("Tamaño de muestra (95% de confianza, 5 puntos de error)",
                c(paste0("N <- ", format(N, scientific = FALSE), "   # población"), "n0 <- qnorm(0.975)^2 * 0.5 * 0.5 / 0.05^2",
                  "ceiling(n0 / (1 + (n0 - 1) / N))"), muestra(N))
       } else {
-        tipo <- c("categorica", "numerica")[t]
-        q <- .elegir("¿QUÉ QUIERES HACER?",
-                     c("Descriptivo: resumir cómo son los datos",
-                       "Prueba de hipótesis (inferencia): saber si una diferencia es más que azar",
-                       "Relacional: ver si dos variables van juntas",
-                       "Gráficos",
-                       if (t == 1) "Riesgos: risk ratio, odds ratio y hazard ratio"))
-        if (q == 0) .volver()
         base <- .preguntar_filtro(base, completa)
-        list(.menu_descriptivo, .menu_inferencia, .menu_relacional, .menu_graficos, .menu_riesgo)[[q]](base, tipo)
+        list(.menu_descriptivo, .menu_tablas, .menu_inferencia, .menu_relacional, .menu_riesgo, .menu_graficos)[[t]](base)
       }
       .leer("Aprieta Enter para seguir ")
     }, volver = function(e) NULL,
@@ -1397,6 +1880,7 @@ ayuda <- function() {
 ---------------------------------------------------------------------------
 MENÚ PASO A PASO                   inicio()
 Filtrar (también en el menú)       mujeres <- subset(base, sexo == "Mujer" & edad > 30)
+Agrupar un número en tramos        base$edad_tramos <- agrupar(base$edad, c(30, 45))
 Guardar lo hecho como código de R  guardar_sintaxis()
 Abrir Excel, CSV, SPSS o Stata     base <- abrir()
 Ver la base como planilla          ver_base(base)
@@ -1409,6 +1893,8 @@ Comparar 2 grupos (t)              comparar_medias(crianza ~ grupo, base)
 Antes y después (t pareada)        comparar_antes_despues(base$antes, base$despues)
 Comparar 3 o más grupos (ANOVA)    comparar_varios(crianza ~ region, base)
 
+Tabla de contingencia              contingencia(base$grupo, base$termino, "fila")
+Promedios por grupo                promedios_por_grupo(edad ~ region, base)
 Cruzar 2 categorías (chi²)         chi_cuadrado(base$grupo, base$termino)
 Un porcentaje contra una meta      proporcion(106, 290, meta = 0.36)
 Comparar 2 porcentajes             proporcion(c(18, 31), c(168, 164))
