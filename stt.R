@@ -718,33 +718,49 @@ linea <- function(formula, base, titulo = "Promedio en cada punto") {
 .fcod <- function(f) paste(trimws(deparse(f, width.cutoff = 500)), collapse = " ")
 .cols <- function(v) paste0("c(", paste(.txt(v), collapse = ", "), ")")
 
-guardar_sintaxis <- function(archivo = NULL) {
-  if (length(.sesion$pasos) == 0) { cat("\nTodavía no hay análisis para guardar.\n"); return(invisible()) }
-  if (is.null(archivo)) archivo <- paste0("sintaxis_", format(Sys.time(), "%Y-%m-%d_%H%M%S"), ".R")
+.armar_sintaxis <- function() {
   fac <- .sesion$factores[names(.sesion$factores) %in% .sesion$usadas]
   carga <- .sesion$carga; activas <- grepl("^base <- ", carga)
   paq <- unique(unlist(regmatches(carga[activas], gregexpr("(foreign|haven|readxl)(?=::)", carga[activas], perl = TRUE))))
   carga[activas] <- gsub("(foreign|haven|readxl)::", "", carga[activas])
-  if (identical(carga, "practica")) {   # la base inventada se guarda como CSV, al lado
-    csv <- file.path(dirname(archivo), "base_practica.csv")
-    write.csv(base_ejemplo(), csv, row.names = FALSE, fileEncoding = "UTF-8")
-    carga <- paste0("base <- read.csv(", .txt(normalizePath(csv, winslash = "/")), ", fileEncoding = \"UTF-8\")")
-  }
-  if (any(grepl("coxph(", unlist(.sesion$pasos), fixed = TRUE))) paq <- c(paq, "survival")
+  if (identical(carga, "practica")) carga <- c("# Base inventada, solo para practicar",
+    "source(\"https://raw.githubusercontent.com/gmi2027/MFX/main/stt.R\", encoding = \"UTF-8\")", "base <- base_ejemplo()")
   pasos <- unlist(.sesion$pasos); copia <- endsWith(pasos, .copia)
+  if (any(grepl("coxph(", pasos, fixed = TRUE))) paq <- c(paq, "survival")
   if (!any(grepl("base_completa", pasos[!copia], fixed = TRUE))) pasos <- pasos[!copia]   # sin filtros no hace falta
-  l <- c("# Prueba de datos 1", "# Hecha con apoyo de stt.R, mi menú de funciones", "",
-         if (length(paq) > 0) c("# Paquetes: los instala solo si faltan", paste0("if (!requireNamespace(\"", paq, "\", quietly = TRUE)) install.packages(\"", paq, "\")"),
-                                paste0("library(", paq, ")"), ""),
-         "# Abrir la base", carga,
-         if (length(fac) > 0) c("", "# Poner las etiquetas a las categorías", unname(fac)),
-         if (any(grepl("base_completa", pasos, fixed = TRUE))) c("", "base_completa <- base   # copia con todos los casos"), "",
-         pasos)
-  con <- file(archivo, open = "wb"); on.exit(close(con))
-  writeLines(enc2utf8(l), con, useBytes = TRUE)
+  enc2utf8(c("# Prueba de datos 1", "# Hecha con apoyo de stt.R, mi menú de funciones", "",
+    if (length(paq) > 0) c("# Paquetes: los instala solo si faltan", paste0("if (!requireNamespace(\"", paq, "\", quietly = TRUE)) install.packages(\"", paq, "\")"),
+                           paste0("library(", paq, ")"), ""),
+    "# Abrir la base", carga,
+    if (length(fac) > 0) c("", "# Poner las etiquetas a las categorías", unname(fac)),
+    if (any(grepl("base_completa", pasos, fixed = TRUE))) c("", "base_completa <- base   # copia con todos los casos"), "",
+    pasos))
+}
+
+.escribir <- function(l, archivo) {
+  con <- file(archivo, open = "wb"); on.exit(close(con)); writeLines(l, con, useBytes = TRUE)
+}
+
+# Abre la sintaxis en una pestaña nueva de script. No guarda ningún archivo tuyo.
+ver_sintaxis <- function() {
+  if (length(.sesion$pasos) == 0) { cat("\nTodavía no hay pasos anotados.\n"); return(invisible()) }
+  l <- .armar_sintaxis(); texto <- paste(l, collapse = "\n"); ok <- FALSE
+  if (interactive()) {
+    if (.instalado("rstudioapi")) ok <- tryCatch({ if (rstudioapi::isAvailable()) { rstudioapi::documentNew(texto, type = "r"); TRUE } else FALSE }, error = function(e) FALSE)
+    if (!ok) ok <- tryCatch({ get(".rs.api.documentNew")("r", texto, 0, 0, FALSE); TRUE }, error = function(e) FALSE)
+    if (!ok) ok <- tryCatch({ f <- tempfile("sintaxis_", fileext = ".R"); .escribir(l, f); utils::file.edit(f); TRUE }, error = function(e) FALSE)
+  }
   .sesion$guardada <- TRUE
-  cat("\nListo: guardé", length(.sesion$pasos), "análisis en\n ", normalizePath(archivo, winslash = "/"), "\n")
-  if (interactive()) try(utils::file.edit(archivo), silent = TRUE)
+  if (ok) cat("\nListo: tu sintaxis está en una pestaña nueva, arriba de la consola.\n")
+  else cat("\nEsta es tu sintaxis. Cópiala y pégala en un script nuevo (Ctrl + Shift + N):\n\n", texto, "\n", sep = "")
+  invisible(l)
+}
+
+# Solo si quieres un archivo:  guardar_sintaxis("mi_analisis.R")
+guardar_sintaxis <- function(archivo = paste0("sintaxis_", format(Sys.time(), "%Y-%m-%d_%H%M%S"), ".R")) {
+  if (length(.sesion$pasos) == 0) { cat("\nTodavía no hay pasos anotados.\n"); return(invisible()) }
+  .escribir(.armar_sintaxis(), archivo); .sesion$guardada <- TRUE
+  cat("\nListo: guardé", length(.sesion$pasos), "pasos en\n ", normalizePath(archivo, winslash = "/"), "\n")
   invisible(archivo)
 }
 
@@ -1150,11 +1166,11 @@ promedios_por_grupo <- function(formula, base) {
 
 .menu_riesgo <- function(b) {
   n <- .elegir("¿QUÉ RAZÓN QUIERES CALCULAR?",
-    c("Risk ratio (riesgo relativo): cuánto más o menos probable es algo en un grupo",
-      "Odds ratio: compara chances; es el que se usa en casos y controles",
-      "Odds ratio ajustado por otras variables (regresión logística)",
-      "Hazard ratio: qué tan rápido va ocurriendo algo; necesita una variable de tiempo",
-      "Escribir los números a mano, por ejemplo 18 de 168 contra 31 de 164"))
+    c("Risk ratio (riesgo relativo). El más fácil de explicar. Ej.: con el taller abandona casi la mitad",
+      "Odds ratio: compara chances (los que abandonan por cada uno que no). Se ve más grande que el risk ratio",
+      "Odds ratio ajustado. Ej.: ¿sigue la diferencia a igual edad y sexo? (regresión logística)",
+      "Hazard ratio. Ej.: ¿abandonan más lento, semana a semana? Necesita una variable de tiempo",
+      "Tengo solo los números. Ej.: abandonaron 18 de 168 con taller y 31 de 164 sin taller"))
   if (n == 0) .volver()
   if (n == 5) {
     k <- .elegir("¿Cuál calculo con esos números?", c("Risk ratio (riesgo relativo)", "Odds ratio"))
@@ -1325,12 +1341,12 @@ promedios_por_grupo <- function(formula, base) {
 }
 
 # Pide UNA condición. Devuelve qué casos la cumplen, su código y cómo se lee.
-.pedir_condicion <- function(b) {
-  v <- .elegir_variable(b, "cualquiera", "¿Por qué variable quieres filtrar?"); x <- b[[v]]
+.pedir_condicion <- function(b, p1 = "¿Por qué variable quieres filtrar?", p2 = "¿Cuáles casos quieres MANTENER? Los que tienen", con_na = FALSE) {
+  v <- .elegir_variable(b, "cualquiera", p1); x <- b[[v]]
   r <- paste0("base_completa$", .nom(v))
   if (is.numeric(x)) {
     cat("\n", v, " va de ", .corto(min(x, na.rm = TRUE)), " a ", .corto(max(x, na.rm = TRUE)), ".\n", sep = "")
-    k <- .elegir(paste0("¿Cuáles casos quieres MANTENER? Los que tienen ", v, "..."),
+    k <- .elegir(paste0(p2, " ", v, "..."),
                  c("mayor que un valor", "mayor o igual a un valor", "menor que un valor", "menor o igual a un valor",
                    "igual a un valor", "distinto de un valor", "entre dos valores (los incluye)"))
     if (k == 0) .volver()
@@ -1348,7 +1364,7 @@ promedios_por_grupo <- function(formula, base) {
   g <- levels(droplevels(factor(x)))
   if (length(g) > 40) stop("Esa variable tiene demasiados valores distintos para elegirlos en una lista.", call. = FALSE)
   repeat {
-    cat("\n¿Cuáles quieres MANTENER?\n"); cat(paste0("  ", seq_along(g), ". ", g), sep = "\n"); cat("  0. Volver\n")
+    cat("\n", p2, " ", v, "...\n", sep = ""); cat(paste0("  ", seq_along(g), ". ", g), sep = "\n"); cat("  0. Volver\n")
     n <- suppressWarnings(as.numeric(strsplit(.leer("Escribe uno o más números separados por coma: "), "[, ]+")[[1]]))
     if (length(n) == 1 && !is.na(n) && n == 0) .volver()
     if (length(n) > 0 && all(n %in% seq_along(g))) break
@@ -1356,19 +1372,22 @@ promedios_por_grupo <- function(formula, base) {
   }
   e <- g[unique(n)]
   list(si = ifelse(is.na(x), NA, as.character(x) %in% e),
-       cod = if (length(e) == 1) paste(r, "==", .txt(e)) else paste0(r, " %in% ", .cols(e)),
+       cod = if (length(e) == 1) paste(r, "==", .txt(e))
+             else if (con_na) paste0("(", paste(r, "==", .txt(e), collapse = " | "), ")")   # si falta el dato, queda NA
+             else paste0(r, " %in% ", .cols(e)),
        dice = paste(v, "=", paste(e, collapse = " o ")))
 }
 
 # Arma el filtro completo, con condiciones encadenadas. Siempre parte de todos los casos.
-.menu_filtro <- function(completa) {
-  f <- .pedir_condicion(completa)
+.condiciones <- function(completa, p1, p2, crear = FALSE) {
+  pedir <- function() .pedir_condicion(completa, p1, p2, crear)
+  f <- pedir()
   repeat {
-    k <- .elegir(paste0("Vas a mantener: ", f$dice, "  (", sum(f$si, na.rm = TRUE), " de ", nrow(completa), " casos)\n¿Agrego otra condición?"),
-                 c("No, aplicar el filtro así", "Sí, con Y: tienen que cumplir las dos cosas", "Sí, con O: basta con que cumplan una"), "Cancelar el filtro")
+    k <- .elegir(paste0(if (crear) "Condición: " else "Vas a mantener: ", f$dice, "  (", sum(f$si, na.rm = TRUE), " de ", nrow(completa), " casos)\n¿Agrego otra condición?"),
+                 c(if (crear) "No, así está bien" else "No, aplicar el filtro así", "Sí, con Y: tienen que cumplir las dos cosas", "Sí, con O: basta con que cumplan una"), "Cancelar")
     if (k == 0) .volver()
-    if (k == 1) break
-    g <- tryCatch(.pedir_condicion(completa), volver = function(e) NULL)
+    if (k == 1) return(f)
+    g <- tryCatch(pedir(), volver = function(e) NULL)
     if (is.null(g)) next
     y <- k == 2; op <- if (y) "&" else "|"
     p <- !is.null(f$op) && f$op != op   # paréntesis solo si se mezclan Y con O
@@ -1376,6 +1395,10 @@ promedios_por_grupo <- function(formula, base) {
               cod = paste(if (p) paste0("(", f$cod, ")") else f$cod, op, g$cod),
               dice = paste(if (p) paste0("(", f$dice, ")") else f$dice, if (y) "Y" else "O", g$dice), op = op)
   }
+}
+
+.menu_filtro <- function(completa) {
+  f <- .condiciones(completa, "¿Por qué variable quieres filtrar?", "¿Cuáles casos quieres MANTENER? Los que tienen")
   si <- which(f$si)
   if (length(si) == 0) stop("Ningún caso cumple eso, así que no filtré nada.", call. = FALSE)
   b <- droplevels(completa[si, , drop = FALSE]); rownames(b) <- NULL
@@ -1796,6 +1819,67 @@ agrupar <- function(x, cortes) {
   list(base = h$b, completa = h$b)
 }
 
+# ---------- Crear una variable nueva ----------
+# Arma el código con BASE$; el mismo código se aplica a la base en uso y a la copia completa.
+.menu_nueva <- function(base, completa) {
+  k <- .elegir("¿CÓMO ES LA VARIABLE NUEVA?",
+    c("Una cuenta entre dos variables. Por ejemplo, cambio = estrés después - estrés antes",
+      "Una cuenta con un número fijo. Por ejemplo, ingresos dividido por 1000",
+      "Sumar o promediar varias preguntas. Por ejemplo, el puntaje de una escala",
+      "Sí o No según una condición. Por ejemplo, mayor de 40 años",
+      "Invertir una pregunta de escala, para que 1 pase a ser 5 y 5 pase a ser 1"))
+  if (k == 0) .volver()
+  R <- function(v) paste0("BASE$", .nom(v)); ops <- c("-", "+", "/", "*"); extra <- character(0)
+  if (k == 1) {
+    a <- .elegir_variable(completa, "numerica", "Primera variable:")
+    z <- .elegir_variable(completa, "numerica", "Segunda variable:", sin = a)
+    o <- .elegir("¿Qué cuenta hago?", paste(a, c("menos", "más", "dividido por", "multiplicado por"), z)); if (o == 0) .volver()
+    e <- paste(R(a), ops[o], R(z)); sug <- c("cambio", "suma", "razon", "producto")[o]; div <- o == 3
+    que <- paste(a, ops[o], z)
+  } else if (k == 2) {
+    a <- .elegir_variable(completa, "numerica", "¿Qué variable?")
+    o <- .elegir("¿Qué cuenta hago?", paste(a, c("menos", "más", "dividido por", "multiplicado por"), "un número")); if (o == 0) .volver()
+    n <- .leer_valor("¿Qué número? "); if (o == 3 && n == 0) stop("No se puede dividir por cero.", call. = FALSE)
+    e <- paste(R(a), ops[o], if (n < 0) paste0("(", .ncod(n), ")") else .ncod(n)); sug <- paste0(a, "_nueva"); div <- FALSE
+    que <- paste(a, ops[o], .corto(n))
+  } else if (k == 3) {
+    v <- .elegir_varias(completa[vapply(completa, is.numeric, TRUE)], character(0), "¿Qué preguntas junto? (solo aparecen las numéricas)")
+    if (length(v) < 2) stop("Elige al menos dos.", call. = FALSE)
+    o <- .elegir("¿Qué hago con ellas?", c("Sumarlas (solo quienes respondieron todas)", "Promediarlas (solo quienes respondieron todas)",
+                                         "Promediar las que cada persona respondió, aunque le falten algunas")); if (o == 0) .volver()
+    e <- paste0(if (o == 1) "rowSums" else "rowMeans", "(BASE[, ", .cols(v), "]", if (o == 3) ", na.rm = TRUE", ")")
+    sug <- "puntaje"; div <- o == 3; que <- paste(if (o == 1) "suma de" else "promedio de", paste(v, collapse = ", "))
+    r <- vapply(completa[v], function(x) diff(range(x, na.rm = TRUE)), 0)
+    if (max(r) > 2 * min(r)) .linea("Ojo: esas variables no usan la misma escala. Sumarlas o promediarlas puede no tener sentido.")
+  } else if (k == 4) {
+    f <- .condiciones(completa, "¿De qué variable depende?", "¿Quiénes cumplen la condición? Los que tienen", TRUE)
+    si <- .leer("¿Cómo se llama a quienes la cumplen? (Enter para Sí): "); if (si == "") si <- "Sí"
+    no <- .leer("¿Y a quienes no la cumplen? (Enter para No): "); if (no == "") no <- "No"
+    if (si == no) stop("Los dos nombres tienen que ser distintos.", call. = FALSE)
+    e <- paste0("factor(ifelse(", gsub("base_completa$", "BASE$", f$cod, fixed = TRUE), ", ", .txt(si), ", ", .txt(no), "), levels = ", .cols(c(si, no)), ")")
+    sug <- "condicion"; div <- FALSE; que <- paste0(si, " si ", f$dice)
+  } else {
+    a <- .elegir_variable(completa, "numerica", "¿Qué pregunta invierto?")
+    .linea("Escribe el mínimo y el máximo de la ESCALA, aunque nadie los haya marcado.")
+    lo <- .leer_valor("Mínimo, por ejemplo 1: "); hi <- .leer_valor("Máximo, por ejemplo 5: ")
+    z <- completa[[a]]; if (lo >= hi || any(z < lo | z > hi, na.rm = TRUE)) stop("Hay respuestas fuera de ese rango. Revisa el mínimo y el máximo.", call. = FALSE)
+    e <- paste(.ncod(lo + hi), "-", R(a)); sug <- paste0(a, "_inv"); div <- FALSE; que <- paste(a, "invertida")
+  }
+  nom <- .nombre_nuevo(completa, sug)
+  cod <- c(paste(R(nom), "<-", e), if (div) paste0(R(nom), "[!is.finite(", R(nom), ")] <- NA"))
+  poner <- function(b) { for (l in cod) eval(parse(text = gsub("BASE", "b", l, fixed = TRUE))); b }
+  if (any(grepl("BASE", unlist(c(names(completa), nom)), fixed = TRUE))) stop("Hay una variable con la palabra BASE en su nombre. Cámbiaselo primero.", call. = FALSE)
+  base <- poner(base); completa <- poner(completa); r <- .ref(nom); x <- base[[nom]]
+  .hacer(paste0("Crear ", nom, ": ", que), c(gsub("BASE", "base", cod, fixed = TRUE), paste0(gsub("BASE", "base_completa", cod, fixed = TRUE), .copia),
+         if (is.numeric(x)) paste0("summary(", r, ")") else paste0("table(", r, ", useNA = \"ifany\")")), NULL)
+  cat("\nListo: creé la variable ", nom, " (", que, ").\n", sep = "")
+  if (is.numeric(x) && any(!is.na(x))) cat("Promedio ", .num(mean(x, na.rm = TRUE)), ". Va de ", .corto(round(min(x, na.rm = TRUE), 2)), " a ", .corto(round(max(x, na.rm = TRUE), 2)), ". Sin dato: ", sum(is.na(x)), ".\n", sep = "")
+  else .como_quedo(x)
+  if (k == 1 && o == 1) .linea("Si sale negativo, ", a, " es menor que ", z, ".")
+  cat("Aparece con ese nombre en las listas de variables.\n")
+  list(base = base, completa = completa)
+}
+
 inicio <- function(base = NULL) {
   nombre <- paste(deparse(substitute(base)), collapse = "")
   if (is.null(base)) base <- tryCatch(.elegir_base(), error = function(e) { cat("\n", conditionMessage(e), "\n", sep = ""); NULL })
@@ -1813,29 +1897,30 @@ inicio <- function(base = NULL) {
                    "Relacional: ver si dos o más variables van juntas (correlación, regresión)",
                    "Riesgos: risk ratio, odds ratio y hazard ratio",
                    "Gráficos",
-                   "Preparar la base: revisarla, verla, filtrar, agrupar o corregir",
+                   "Preparar la base: revisarla, verla, filtrar, agrupar, corregir o crear variables",
                    "Calcular un tamaño de muestra",
-                   paste0("Guardar lo que hice como sintaxis de R (llevas ", k, if (k == 1) " paso anotado)" else " pasos anotados)")), "Salir")
+                   paste0("Ver la sintaxis de R de lo que hice, en un script nuevo (llevas ", k, if (k == 1) " paso anotado)" else " pasos anotados)")), "Salir")
     if (t == 0) {
       if (!.sesion$guardada) {
-        g <- .elegir("¿Guardo tu sintaxis de R antes de salir?", c("Sí", "No"), "Volver al menú")
+        g <- .elegir("¿Te muestro la sintaxis de R antes de salir?", c("Sí, en un script nuevo", "No"), "Volver al menú")
         if (g == 0) next
-        if (g == 1 && !.guardar_seguro()) next
+        if (g == 1) ver_sintaxis()
       }
       cat("Listo. Para volver, escribe inicio()\n"); return(invisible())
     }
-    if (t == 9) { .guardar_seguro(); next }
+    if (t == 9) { ver_sintaxis(); next }
     tryCatch({
       if (t == 7) {
         q <- .elegir("¿QUÉ LE HAGO A LA BASE?",
                      c("Revisar qué variables hay y cuántos datos faltan", "Verla como planilla (se abre aparte)",
                        "Filtrar: elegir qué casos mantener", "Agrupar: crear intervalos o juntar categorías",
-                       "Corregir: reemplazar valores, homogeneizar nombres, cambiar tipos, quitar repetidos"))
+                       "Corregir: reemplazar valores, homogeneizar nombres, cambiar tipos, quitar repetidos",
+                       "Crear una variable nueva: una cuenta, un puntaje o un Sí/No"))
         if (q == 0) .volver()
         if (q == 1) .hacer("Revisar la base", c("str(base)", "summary(base)", "colSums(is.na(base))   # datos perdidos"), revisar(base))
         if (q == 2) ver_base(base)
         if (q == 3) base <- .preguntar_filtro(base, completa)
-        if (q >= 4) { r <- (if (q == 4) .menu_agrupar else .menu_corregir)(base, completa); base <- r$base; completa <- r$completa }
+        if (q >= 4) { r <- list(.menu_agrupar, .menu_corregir, .menu_nueva)[[q - 3]](base, completa); base <- r$base; completa <- r$completa }
       } else if (t == 8) {
         N <- suppressWarnings(as.numeric(gsub("[. ]", "", .leer("¿Cuántas personas hay en la población? (Enter si es enorme): "))))
         if (is.na(N)) N <- Inf
@@ -1851,9 +1936,6 @@ inicio <- function(base = NULL) {
        error = function(e) cat("\nNo se pudo: ", conditionMessage(e), "\n", sep = ""))
   }
 }
-
-.guardar_seguro <- function() tryCatch({ guardar_sintaxis(); TRUE }, error = function(e) {
-  cat("\nNo pude guardar en esta carpeta. Prueba con guardar_sintaxis(file.choose(new = TRUE)).\n"); FALSE })
 
 # ---------- 11. Práctica y ayuda ----------
 
@@ -1881,7 +1963,8 @@ ayuda <- function() {
 MENÚ PASO A PASO                   inicio()
 Filtrar (también en el menú)       mujeres <- subset(base, sexo == "Mujer" & edad > 30)
 Agrupar un número en tramos        base$edad_tramos <- agrupar(base$edad, c(30, 45))
-Guardar lo hecho como código de R  guardar_sintaxis()
+Ver lo hecho como código de R      ver_sintaxis()
+Guardarlo en un archivo            guardar_sintaxis("mi_analisis.R")
 Abrir Excel, CSV, SPSS o Stata     base <- abrir()
 Ver la base como planilla          ver_base(base)
 Revisar las variables              revisar(base)
